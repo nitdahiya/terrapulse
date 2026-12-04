@@ -113,13 +113,15 @@ SSH into your Ubuntu 22.04 / 24.04 VPS and run:
 curl -fsSL https://raw.githubusercontent.com/nitdahiya/terrapulse/main/deploy/setup_vps.sh | bash
 ```
 
+The installer automatically checks whether port `80` is free or already used by an existing reverse proxy (Nginx / Caddy / Coolify / Traefik), selects port `80` (if free) or conflict-free port `8080`, verifies Docker health, and prints both your direct live URL and upstream gateway target (`127.0.0.1:8080` / Docker bridge IP).
+
 Or manually with Docker Compose:
 
 ```bash
 git clone https://github.com/nitdahiya/terrapulse.git
 cd terrapulse/deploy
-sudo docker compose up -d --build
-curl http://127.0.0.1/api/health
+TERRAPULSE_PORT=8080 sudo docker compose up -d --build
+curl http://127.0.0.1:8080/api/health
 ```
 
 ### Optional: Enable Free HTTPS (Domain + Let's Encrypt)

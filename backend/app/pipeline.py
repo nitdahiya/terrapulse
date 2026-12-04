@@ -75,7 +75,7 @@ def run_terrapulse_analysis(
         raise ValueError("Unsupported sensor. Choose 'sentinel-2-l2a' or 'landsat-c2-l2'.")
 
     req_signature = {
-        "v": "1.6",
+        "v": "1.7",
         "sensor": sensor,
         "aoi": aoi_geojson,
         "target_date": target_date or "latest",
@@ -246,8 +246,8 @@ def run_terrapulse_analysis(
         },
         "overlays": overlays,
         "exports": {
-            "geotiff_url": f"/api/export/{analysis_id}/geotiff",
-            "csv_url": f"/api/export/{analysis_id}/csv",
+            "geotiff_url": f"api/export/{analysis_id}/geotiff",
+            "csv_url": f"api/export/{analysis_id}/csv",
         },
     }
 

@@ -9,6 +9,11 @@ services:
       - TERRAPULSE_CACHE_DIR=/data/cache
       - TERRAPULSE_MAX_CACHE_GB=35.0
       - AWS_NO_SIGN_REQUEST=YES
+    ports:
+      - "${TERRAPULSE_BIND:-0.0.0.0}:${TERRAPULSE_PORT:-8080}:8000"
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
     volumes:
       - terrapulse_cache:/data/cache
     deploy:
@@ -16,24 +21,6 @@ services:
         limits:
           cpus: "3.5"
           memory: 8G
-    expose:
-      - "8000"
-
-  nginx:
-    image: nginx:1.27-alpine
-    container_name: terrapulse-nginx
-    restart: unless-stopped
-    depends_on:
-      - terrapulse
-    ports:
-      - "8080:80"
-    volumes:
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
-    deploy:
-      resources:
-        limits:
-          cpus: "0.5"
-          memory: 512M
 
 volumes:
   terrapulse_cache:

@@ -250,7 +250,7 @@
   // -------------------------------------------------------------------------
   async function loadPresets() {
     try {
-      const res = await fetch("/api/presets");
+      const res = await fetch("api/presets");
       const data = await res.json();
       presets = data.presets || [];
       const sel = document.getElementById("presetSelect");
@@ -331,7 +331,7 @@
     loading.classList.remove("hidden");
 
     try {
-      const resp = await fetch("/api/analyze", {
+      const resp = await fetch("api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
