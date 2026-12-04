@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TerraPulse — Terrain-Aware Satellite Vegetation Stress Monitor</title>
+  <meta name="description" content="Open-source Sentinel-2 L2A & Copernicus DEM vegetation stress observatory featuring SCS+C topographic illumination correction, NDVI, EVI, NDMI, NDRE, and 3-year seasonal anomaly analysis." />
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- Leaflet & Leaflet.draw -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css" crossorigin="" />
+
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Top Navigation Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M3 20l5.5-9 4 6L17 9l4 11H3z" stroke-linejoin="round"/>
+          <circle cx="18" cy="5" r="2.2" />
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title-row">
+          <h1>TerraPulse</h1>
+          <span class="badge-tag">Sentinel-2 L2A • Landsat 8/9 • Copernicus DEM 30m</span>
+        </div>
+        <p class="brand-subtitle">Terrain-Aware Vegetation Stress &amp; SCS+C Topographic Correction Observatory</p>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <div id="sceneStatusPill" class="status-pill">Ready — Select a preset or draw an Area of Interest</div>
+      <button id="btnMethodology" class="btn btn-ghost" type="button">Methodology &amp; Equations</button>
+    </div>
+  </header>
+
+  <!-- Main 3-Column Workspace -->
+  <main class="workspace">
+    <!-- Left Sidebar: AOI & Analysis Controls -->
+    <aside class="panel panel-left">
+      <section class="card">
+        <div class="card-header">
+          <h2>1. Benchmark Sites (India)</h2>
+          <span class="hint">Himalayas vs. Plains</span>
+        </div>
+        <label class="field-label" for="presetSelect">Curated Scientific Validation Sites</label>
+        <select id="presetSelect" class="input"></select>
+        <p id="presetDesc" class="preset-desc"></p>
+
+        <label class="field-label mt-8" for="sensorSelect">Satellite Sensor Engine</label>
+        <select id="sensorSelect" class="input">
+          <option value="sentinel-2-l2a" selected>Sentinel-2 L2A (10–20m + Red-Edge • 30m Refinement)</option>
+          <option value="landsat-c2-l2">Landsat 8/9 C2 L2 (30m USGS LaSRC • Full Primary SCS+C)</option>
+        </select>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>2. Coordinates or Map Draw</h2>
+          <button id="btnPickMapPoint" class="btn-mini" type="button" title="Click anywhere on map to set coordinates">Pick on Map</button>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label class="field-label" for="inputLat">Latitude (°N)</label>
+            <input id="inputLat" class="input mono" type="number" step="0.0001" min="-90" max="90" value="30.4820" />
+          </div>
+          <div>
+            <label class="field-label" for="inputLon">Longitude (°E)</label>
+            <input id="inputLon" class="input mono" type="number" step="0.0001" min="-180" max="180" value="79.2150" />
+          </div>
+        </div>
+
+        <div class="grid-2 mt-8">
+          <div>
+            <label class="field-label" for="inputRadius">Half-Width / Radius (<span id="radiusVal">2.0</span> km)</label>
+            <input id="inputRadius" class="range-input" type="range" min="0.5" max="5.0" step="0.5" value="2.0" />
+          </div>
+          <div>
+            <label class="field-label" for="inputShape">Buffer Shape</label>
+            <select id="inputShape" class="input">
+              <option value="box" selected>Square Box</option>
+              <option value="circle">Circle Buffer</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="customPolyNotice" class="poly-notice hidden">
+          <span>Custom drawn polygon active</span>
+          <button id="btnClearPoly" class="btn-link" type="button">Reset to Lat/Lon</button>
+        </div>
+
+        <div class="grid-2 mt-8">
+          <div>
+            <label class="field-label" for="inputDate">Target Date (Optional)</label>
+            <input id="inputDate" class="input mono" type="date" title="Leave empty for latest cloud-free Sentinel-2 pass" />
+          </div>
+          <div>
+            <label class="field-label" for="sceneHistorySelect">Recent Clear Passes</label>
+            <select id="sceneHistorySelect" class="input mono" disabled>
+              <option value="">Run analysis first</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="checkbox-row mt-8">
+          <input id="chkHistorical" type="checkbox" checked />
+          <span>Compute 3-year seasonal anomaly &amp; 7-month trend</span>
+        </label>
+
+        <button id="btnAnalyze" class="btn btn-primary btn-block mt-10" type="button">
+          <span id="btnAnalyzeText">Run Terrain-Aware Analysis</span>
+        </button>
+        <p class="micro-note">Tip: Use the polygon/rectangle tools on the top-left of the map to analyze any custom watershed, forest, or farm boundary (up to 120 km²).</p>
+      </section>
+
+      <!-- Layer & Swipe Controls -->
+      <section class="card">
+        <div class="card-header">
+          <h2>3. Raster Layers &amp; Swipe</h2>
+          <span id="resBadge" class="hint mono">20m UTM</span>
+        </div>
+
+        <div class="mode-tabs">
+          <button id="tabSingleLayer" class="mode-tab active" type="button">Single Layer</button>
+          <button id="tabSplitSwipe" class="mode-tab" type="button">Before / After SCS+C Swipe</button>
+        </div>
+
+        <div id="singleLayerControls">
+          <div class="layer-grid" id="layerButtons">
+            <button class="layer-btn active" data-layer="stress" type="button">Composite Stress</button>
+            <button class="layer-btn" data-layer="evi_corr" type="button">Topo-EVI (SCS+C)</button>
+            <button class="layer-btn" data-layer="evi_raw" type="button">Raw EVI (Uncorr.)</button>
+            <button class="layer-btn" data-layer="evi_diff" type="button">SCS+C ΔEVI</button>
+            <button class="layer-btn" data-layer="ndvi" type="button">NDVI</button>
+            <button class="layer-btn" data-layer="ndmi" type="button">NDMI (Moisture)</button>
+            <button class="layer-btn" data-layer="ndre" type="button">NDRE (Red-Edge)</button>
+            <button class="layer-btn" data-layer="anomaly" type="button">3-Yr Anomaly</button>
+            <button class="layer-btn" data-layer="rgb_corr" type="button">True Color (SCS+C)</button>
+            <button class="layer-btn" data-layer="slope" type="button">Slope (°)</button>
+            <button class="layer-btn" data-layer="hillshade" type="button">Solar Hillshade</button>
+          </div>
+        </div>
+
+        <div id="splitSwipeControls" class="hidden">
+          <label class="field-label" for="swipePairSelect">Swipe Comparison Pair</label>
+          <select id="swipePairSelect" class="input">
+            <option value="evi" selected>Left: Raw EVI  |  Right: SCS+C Topo-Corrected EVI</option>
+            <option value="rgb">Left: Raw True-Color RGB  |  Right: SCS+C Shadow-Corrected RGB</option>
+          </select>
+          <p class="micro-note mt-6">Drag the vertical divider handle directly on the map to inspect shadow bias removal on steep north-facing slopes.</p>
+        </div>
+
+        <div class="mt-8">
+          <label class="field-label" for="opacityRange">Overlay Opacity (<span id="opacityVal">88</span>%)</label>
+          <input id="opacityRange" class="range-input" type="range" min="0" max="100" value="88" />
+        </div>
+      </section>
+
+      <!-- Export Card -->
+      <section class="card" id="exportCard">
+        <div class="card-header">
+          <h2>4. GIS &amp; Research Exports</h2>
+        </div>
+        <div class="export-row">
+          <a id="btnExportTif" class="btn btn-secondary disabled" href="#" download>11-Band GeoTIFF</a>
+          <a id="btnExportCsv" class="btn btn-secondary disabled" href="#" download>Statistical CSV</a>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Center Interactive Map -->
+    <section class="map-stage">
+      <div id="map"></div>
+
+      <!-- Custom Split-Swipe Divider Overlay -->
+      <div id="swipeOverlayUI" class="swipe-ui hidden">
+        <div id="swipeLine" class="swipe-line">
+          <div class="swipe-handle" title="Drag left/right to compare Before vs. After Topographic Correction">⇄</div>
+        </div>
+        <div class="swipe-badge swipe-badge-left" id="swipeLabelLeft">RAW EVI (Uncorrected)</div>
+        <div class="swipe-badge swipe-badge-right" id="swipeLabelRight">SCS+C TOPO-CORRECTED EVI</div>
+      </div>
+
+      <!-- Loading Spinner Overlay -->
+      <div id="loadingOverlay" class="loading-overlay hidden">
+        <div class="spinner"></div>
+        <div class="loading-title" id="loadingTitle">Fetching Sentinel-2 L2A &amp; Copernicus DEM...</div>
+        <div class="loading-sub" id="loadingSub">Running SCL cloud masking, Horn slope/aspect &amp; SCS+C topographic normalization</div>
+      </div>
+
+      <!-- Floating Legend -->
+      <div id="mapLegend" class="map-legend hidden">
+        <div class="legend-title" id="legendTitle">Composite Vegetation Stress (0–100)</div>
+        <div class="legend-bar" id="legendGradient"></div>
+        <div class="legend-ticks" id="legendTicks">
+          <span>0 (Healthy)</span>
+          <span>50 (Moderate)</span>
+          <span>100 (Severe)</span>
+        </div>
+        <div class="legend-desc" id="legendDesc">Weighted deficit across Topo-EVI, NDMI canopy moisture, NDRE chlorophyll, and 3-yr seasonal baseline.</div>
+      </div>
+    </section>
+
+    <!-- Right Analytics Panel -->
+    <aside class="panel panel-right">
+      <!-- Empty Welcome State -->
+      <div id="emptyAnalytics" class="card empty-state">
+        <h3>Terrain-Aware Analytics</h3>
+        <p>Select any Northern Himalayan mountain valley or flat Indo-Gangetic agricultural site on the left and click <strong>Run Terrain-Aware Analysis</strong> (or draw any custom polygon on the map).</p>
+        <ul class="feature-list">
+          <li><strong>SCS+C Correction:</strong> Normalizes solar incidence ($\cos i$) bias on steep slopes using 30m Copernicus DEM.</li>
+          <li><strong>4 Spectral Indices:</strong> NDVI, Topo-EVI, NDMI (SWIR moisture), and NDRE (Red-Edge chlorophyll).</li>
+          <li><strong>Quantitative Proof:</strong> Measures illumination correlation $r(\text{EVI}, \cos i)$ before &amp; after correction.</li>
+        </ul>
+      </div>
+
+      <!-- Populated Analytics Container -->
+      <div id="analyticsContent" class="hidden">
+        <!-- KPI Summary Grid -->
+        <section class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Mean Veg Stress</span>
+            <div class="kpi-value" id="kpiStress">--</div>
+            <span class="kpi-sub" id="kpiStressBadge">--</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Topo-EVI (SCS+C)</span>
+            <div class="kpi-value" id="kpiEvi">--</div>
+            <span class="kpi-sub mono" id="kpiEviRawSub">Raw: --</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">NDMI (Moisture)</span>
+            <div class="kpi-value" id="kpiNdmi">--</div>
+            <span class="kpi-sub mono" id="kpiNdviSub">NDVI: --</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">NDRE (Chlorophyll)</span>
+            <div class="kpi-value" id="kpiNdre">--</div>
+            <span class="kpi-sub mono" id="kpiAnomSub">3-Yr Δ: --</span>
+          </div>
+        </section>
+
+        <!-- SCS+C Topographic Validation Card -->
+        <section class="card validation-card">
+          <div class="card-header">
+            <h2>SCS+C Topographic Validation</h2>
+            <span id="regimeBadge" class="badge-regime">--</span>
+          </div>
+          <div class="val-metrics">
+            <div class="val-row">
+              <span>Elevation &amp; Mean Slope</span>
+              <strong class="mono" id="valElevSlope">--</strong>
+            </div>
+            <div class="val-row">
+              <span>Solar Geometry (Elev / Azim)</span>
+              <strong class="mono" id="valSunGeom">--</strong>
+            </div>
+            <div class="val-row">
+              <span>Illumination Bias <code>r(EVI, cos i)</code></span>
+              <strong class="mono" id="valCorrBeforeAfter">--</strong>
+            </div>
+            <div class="val-row">
+              <span>South − North Slope EVI Gap</span>
+              <strong class="mono" id="valNsGap">--</strong>
+            </div>
+          </div>
+          <div class="bias-bar-wrap">
+            <div class="bias-bar-label">
+              <span id="valBiasTitle">Terrain Illumination Bias Removed</span>
+              <strong id="valBiasPct">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div id="valBiasFill" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <p id="valTopoNote" class="micro-note mt-6"></p>
+          </div>
+        </section>
+
+        <!-- Vegetated Area Stress Distribution -->
+        <section class="card">
+          <div class="card-header">
+            <h2>Canopy Stress Distribution</h2>
+            <span class="hint mono" id="vegAreaHa">-- ha</span>
+          </div>
+          <div id="stressStackBar" class="stack-bar"></div>
+          <div id="stressLegendList" class="stack-legend"></div>
+        </section>
+
+        <!-- Chart 1: Aspect Polar/Radar Chart -->
+        <section class="card">
+          <div class="card-header">
+            <h2>Aspect Breakdown (Raw vs. SCS+C EVI)</h2>
+            <span class="hint">Slopes &ge; 2°</span>
+          </div>
+          <div class="chart-box">
+            <canvas id="chartAspect"></canvas>
+          </div>
+        </section>
+
+        <!-- Chart 2: Multi-Date Trajectory & 3-Yr Baseline -->
+        <section class="card">
+          <div class="card-header">
+            <h2>Temporal Trend &amp; 3-Yr Baseline</h2>
+            <span class="hint" id="histRefCount">--</span>
+          </div>
+          <div class="chart-box chart-box-sm">
+            <canvas id="chartTimeSeries"></canvas>
+          </div>
+        </section>
+
+        <!-- Chart 3: Slope & Elevation Stratification -->
+        <section class="card">
+          <div class="card-header">
+            <h2>Terrain Gradient Stress</h2>
+            <div class="mini-tabs">
+              <button id="btnGradSlope" class="mini-tab active" type="button">By Slope</button>
+              <button id="btnGradElev" class="mini-tab" type="button">By Elevation</button>
+            </div>
+          </div>
+          <div class="chart-box chart-box-sm">
+            <canvas id="chartGradient"></canvas>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Methodology Modal -->
+  <div id="methodologyModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Scientific Methodology &amp; Equations</h2>
+        <button id="btnCloseModal" class="btn-close" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <h3>1. Why Flat-Terrain Vegetation Dashboards Fail on Mountains</h3>
+        <p>On sloped terrain, sun-facing slopes receive higher direct solar irradiance than shaded slopes. Pure band ratios like <strong>NDVI</strong> partially cancel uniform multiplicative shading, whereas <strong>EVI</strong> includes an additive canopy background adjustment constant (<code>+1.0</code>) in its denominator—making uncorrected EVI strongly biased by terrain slope and aspect. Furthermore, in Sentinel-2 Sen2Cor L2A products, shaded north-facing Himalayan forest slopes are frequently labeled <code>SCL = 2</code> (Dark/Topographic Shadow); TerraPulse preserves these slopes and normalizes their reflectance rather than discarding them.</p>
+
+        <h3>2. Horn's Terrain Derivatives &amp; Local Solar Incidence (<code>cos i</code>)</h3>
+        <p>Copernicus GLO-30 DEM (30m) is warped into the local metric UTM grid (10m–20m) alongside Sentinel-2 L2A bands. Slope (<code>α</code>) and aspect (<code>φ_a</code>) are derived via Horn's (1981) 3&times;3 finite-difference operator, and per-pixel solar incidence cosine is computed from scene solar zenith (<code>θ_s = 90° − sun_elev</code>) and solar azimuth (<code>φ_s</code>):</p>
+        <pre class="eq-block">cos(i) = cos(θ_s)·cos(α) + sin(θ_s)·sin(α)·cos(φ_s − φ_a)</pre>
+
+        <h3>3. Sun-Canopy-Sensor + C (SCS+C) &amp; Multi-Sensor Transparency</h3>
+        <p>Following <em>Soenen et al. (2005, IEEE TGRS)</em>, TerraPulse models vertical crown geometry on slopes inside homogeneous NDVI canopy strata (<em>Reese &amp; Olsson, 2011; Tan et al., 2010</em>):</p>
+        <pre class="eq-block">ρ_λ,corr = ρ_λ · (cos(α)·cos(θ_s) + C_λ) / (cos(i) + C_λ)</pre>
+        <ul>
+          <li><strong>On USGS Landsat 8/9 C2 L2 (Uncorrected LaSRC):</strong> Performs full primary SCS+C correction—verified on Garhwal Himalayan forest slopes to reduce <code>r(EVI, cos i)</code> from <code>+0.860</code> to <code>+0.003</code> (99.6% bias removed).</li>
+          <li><strong>On ESA Sentinel-2 L2A (Sen2Cor PB 05.11):</strong> Because Sen2Cor already applies a coarse 90m DEM correction (often over-brightening shaded blue/NIR slopes), TerraPulse performs 30m Copernicus DEM canopy-stratified residual refinement.</li>
+          <li><strong>On Flat Alluvial Plains (&lt; 3° mean slope):</strong> Bypassed as an exact identity transform (<code>0.0000 ΔEVI</code>).</li>
+        </ul>
+
+        <h3>4. Multi-Index Suite &amp; Anomaly-Anchored Stress (0–100)</h3>
+        <ul>
+          <li><strong>NDVI:</strong> <code>(NIR − Red) / (NIR + Red)</code> — Photosynthetic greenness baseline.</li>
+          <li><strong>Topo-EVI:</strong> <code>2.5 · (NIR − Red) / (NIR + 6·Red − 7.5·Blue + 1)</code> — Structural canopy vigor without dense-forest saturation.</li>
+          <li><strong>NDMI:</strong> <code>(NIR − SWIR1) / (NIR + SWIR1)</code> — Canopy water content; detects drought stress before chlorophyll loss.</li>
+          <li><strong>NDRE (Sentinel-2 only):</strong> <code>(B8A − B05) / (B8A + B05)</code> — Red-Edge chlorophyll sensitivity.</li>
+          <li><strong>Anomaly-Anchored Stress (0–100):</strong> Computed over active vegetation (<code>NDVI ≥ 0.20</code>), weighted <strong>60%</strong> on departure below the 3-year same-season baseline, <strong>25%</strong> on canopy moisture (NDMI), and <strong>15%</strong> on vigor/chlorophyll—so healthy winter or early-sowing crops do not trigger false stress alarms.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scripts -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" crossorigin=""></script>
+  <script src="/app.js"></script>
+</body>
+</html>
