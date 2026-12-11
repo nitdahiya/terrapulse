@@ -120,8 +120,8 @@ Or manually with Docker Compose:
 ```bash
 git clone https://github.com/nitdahiya/terrapulse.git
 cd terrapulse/deploy
-TERRAPULSE_PORT=8080 sudo docker compose up -d --build
-curl http://127.0.0.1:8080/api/health
+TERRAPULSE_PORT=8080 sudo docker compose up -d --build --remove-orphans
+curl http://127.0.0.1:8080/api/selfcheck
 ```
 
 ### Optional: Enable Free HTTPS (Domain + Let's Encrypt)

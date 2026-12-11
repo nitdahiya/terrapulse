@@ -69,6 +69,10 @@ def compute_terrain_stratification(
     veg_mask = idx["veg_mask"]
     px_area_ha = (pixel_size_m * pixel_size_m) / 10000.0
 
+    dem_valid = dem_m[valid_land & np.isfinite(dem_m)]
+    slope_valid = slope_deg[valid_land & np.isfinite(slope_deg)]
+    evi_diff_valid = idx["evi_diff"][valid_land & np.isfinite(idx["evi_diff"])]
+
     # 1. Overall summary
     overall = {
         "ndvi_mean": _safe_mean(idx["ndvi"], valid_land),
@@ -79,11 +83,11 @@ def compute_terrain_stratification(
         "ndre_mean": _safe_mean(idx["ndre"], valid_land),
         "stress_mean": _safe_mean(idx["stress"], veg_mask),
         "anomaly_mean": _safe_mean(idx["anomaly"], valid_land),
-        "elev_min_m": round(float(np.nanmin(dem_m[valid_land])), 1) if np.any(valid_land) else 0.0,
-        "elev_max_m": round(float(np.nanmax(dem_m[valid_land])), 1) if np.any(valid_land) else 0.0,
-        "elev_mean_m": round(float(np.nanmean(dem_m[valid_land])), 1) if np.any(valid_land) else 0.0,
-        "slope_mean_deg": round(float(np.nanmean(slope_deg[valid_land])), 2) if np.any(valid_land) else 0.0,
-        "slope_max_deg": round(float(np.nanmax(slope_deg[valid_land])), 2) if np.any(valid_land) else 0.0,
+        "elev_min_m": round(float(np.min(dem_valid)), 1) if dem_valid.size > 0 else 0.0,
+        "elev_max_m": round(float(np.max(dem_valid)), 1) if dem_valid.size > 0 else 0.0,
+        "elev_mean_m": round(float(np.mean(dem_valid)), 1) if dem_valid.size > 0 else 0.0,
+        "slope_mean_deg": round(float(np.mean(slope_valid)), 2) if slope_valid.size > 0 else 0.0,
+        "slope_max_deg": round(float(np.max(slope_valid)), 2) if slope_valid.size > 0 else 0.0,
         "vegetated_area_ha": round(float(np.count_nonzero(veg_mask)) * px_area_ha, 2),
         "clear_land_area_ha": round(float(np.count_nonzero(valid_land)) * px_area_ha, 2),
     }
@@ -192,7 +196,7 @@ def compute_terrain_stratification(
         "illumination_bias_reduction_pct": bias_reduction_pct,
         "south_minus_north_evi_raw": ns_gap_raw,
         "south_minus_north_evi_corr": ns_gap_corr,
-        "rms_evi_adjustment": round(float(np.sqrt(np.nanmean((idx["evi_diff"][valid_land]) ** 2))), 4) if np.any(valid_land) else 0.0,
+        "rms_evi_adjustment": round(float(np.sqrt(np.mean(evi_diff_valid ** 2))), 4) if evi_diff_valid.size > 0 else 0.0,
     }
 
     # 4. Slope steepness breakdown

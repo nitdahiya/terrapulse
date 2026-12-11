@@ -18,6 +18,7 @@ from . import __version__
 from .cache import cache
 from .pipeline import make_aoi_from_point, run_terrapulse_analysis
 from .presets import PRESET_REGIONS
+from .stac_client import run_gdal_stac_selfcheck
 
 app = FastAPI(
     title="TerraPulse — Terrain-Aware Satellite Vegetation Stress Monitor",
@@ -69,6 +70,15 @@ async def health_check() -> Dict[str, Any]:
         "service": "TerraPulse",
         "version": __version__,
     }
+
+
+@app.get("/api/selfcheck")
+async def deep_self_check() -> Dict[str, Any]:
+    """Verify STAC catalog connectivity and GDAL/libcurl HTTPS SSL COG header access."""
+    try:
+        return await asyncio.to_thread(run_gdal_stac_selfcheck)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"GDAL/STAC self-check failed: {exc}") from exc
 
 
 @app.get("/api/presets")

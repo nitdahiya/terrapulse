@@ -181,6 +181,29 @@ html, body {
   margin-bottom: 4px;
 }
 
+.label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.label-row .field-label {
+  margin-bottom: 0;
+}
+
+.error-banner {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
 .input {
   width: 100%;
   background: var(--bg-input);

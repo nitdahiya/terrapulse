@@ -282,10 +282,30 @@
     }
   }
 
+  function resetDateSelection() {
+    document.getElementById("inputDate").value = "";
+    const histSel = document.getElementById("sceneHistorySelect");
+    histSel.disabled = true;
+    histSel.innerHTML = '<option value="">Run analysis first</option>';
+  }
+
+  function showError(msg) {
+    const el = document.getElementById("errorBanner");
+    if (!msg) {
+      el.textContent = "";
+      el.classList.add("hidden");
+      return;
+    }
+    el.textContent = msg;
+    el.classList.remove("hidden");
+  }
+
   function applyPreset(presetId) {
     const p = presets.find((x) => x.id === presetId);
     if (!p) return;
     clearCustomPolygon(false);
+    resetDateSelection();
+    showError("");
     document.getElementById("inputLat").value = p.lat.toFixed(4);
     document.getElementById("inputLon").value = p.lon.toFixed(4);
     document.getElementById("inputRadius").value = p.radius_km;
@@ -326,8 +346,16 @@
       payload.lon = lon;
     }
 
+    showError("");
     btn.disabled = true;
     btnText.textContent = "Analyzing Satellite & DEM...";
+    const isLandsatReq = sensor === "landsat-c2-l2";
+    document.getElementById("loadingTitle").textContent = isLandsatReq
+      ? "Fetching USGS Landsat 8/9 C2 L2 & Copernicus DEM..."
+      : "Fetching Sentinel-2 L2A & Copernicus DEM...";
+    document.getElementById("loadingSub").textContent = isLandsatReq
+      ? "Running QA_PIXEL cloud masking, Horn 30m slope/aspect & full primary SCS+C topographic normalization"
+      : "Running SCL cloud masking, Horn slope/aspect & 30m Copernicus DEM topographic normalization";
     loading.classList.remove("hidden");
 
     try {
@@ -338,15 +366,23 @@
       });
 
       if (!resp.ok) {
-        const errBody = await resp.json().catch(() => ({}));
-        throw new Error(errBody.detail || `HTTP ${resp.status}`);
+        const rawText = await resp.text();
+        let detail = "";
+        try {
+          detail = JSON.parse(rawText).detail;
+        } catch (_) {
+          detail = resp.status === 502 || resp.status === 504
+            ? `Gateway HTTP ${resp.status} — ensure TerraPulse container is up or check /api/selfcheck`
+            : `HTTP ${resp.status}`;
+        }
+        throw new Error(detail || `HTTP ${resp.status}`);
       }
 
       const data = await resp.json();
       currentData = data;
       renderAnalysisResult(data);
     } catch (err) {
-      alert(`Analysis Error: ${err.message}`);
+      showError(`Analysis Error: ${err.message}`);
       document.getElementById("sceneStatusPill").textContent = `Error: ${err.message}`;
     } finally {
       btn.disabled = false;
@@ -569,29 +605,34 @@
         : "3-Yr Δ: Off";
 
     // SCS+C Validation Card
+    const emin = Number(ov.elev_min_m ?? 0);
+    const emax = Number(ov.elev_max_m ?? 0);
+    const smean = Number(ov.slope_mean_deg ?? 0);
+    const sunEl = Number(sc.sun_elevation ?? 0);
+    const sunAz = Number(sc.sun_azimuth ?? 0);
     document.getElementById("regimeBadge").textContent = tv.correction_mode || tv.terrain_regime;
     document.getElementById("valElevSlope").textContent =
-      `${ov.elev_min_m.toFixed(0)}–${ov.elev_max_m.toFixed(0)}m | ${ov.slope_mean_deg.toFixed(1)}° avg`;
+      `${emin.toFixed(0)}–${emax.toFixed(0)}m | ${smean.toFixed(1)}° avg`;
     document.getElementById("valSunGeom").textContent =
-      `${sc.sun_elevation.toFixed(1)}° elev / ${sc.sun_azimuth.toFixed(1)}° azim`;
+      `${sunEl.toFixed(1)}° elev / ${sunAz.toFixed(1)}° azim`;
     document.getElementById("valCorrBeforeAfter").textContent =
       tv.r_evi_cosi_before !== null && tv.r_evi_cosi_after !== null
-        ? `${tv.r_evi_cosi_before.toFixed(3)} → ${tv.r_evi_cosi_after.toFixed(3)}`
+        ? `${Number(tv.r_evi_cosi_before).toFixed(3)} → ${Number(tv.r_evi_cosi_after).toFixed(3)}`
         : "N/A (Flat < 3°)";
     document.getElementById("valNsGap").textContent =
       tv.south_minus_north_evi_raw !== null && tv.south_minus_north_evi_corr !== null
-        ? `${tv.south_minus_north_evi_raw >= 0 ? "+" : ""}${tv.south_minus_north_evi_raw.toFixed(3)} → ${tv.south_minus_north_evi_corr >= 0 ? "+" : ""}${tv.south_minus_north_evi_corr.toFixed(3)}`
+        ? `${tv.south_minus_north_evi_raw >= 0 ? "+" : ""}${Number(tv.south_minus_north_evi_raw).toFixed(3)} → ${tv.south_minus_north_evi_corr >= 0 ? "+" : ""}${Number(tv.south_minus_north_evi_corr).toFixed(3)}`
         : "N/A (Flat Terrain)";
 
     const pctRemoved = Math.max(0, Math.min(100, tv.illumination_bias_reduction_pct || 0));
     document.getElementById("valBiasPct").textContent =
-      ov.slope_mean_deg < 3.0 ? "Identity (0.0000 Δ)" : `${pctRemoved.toFixed(1)}%`;
+      smean < 3.0 ? "Identity (0.0000 Δ)" : `${pctRemoved.toFixed(1)}%`;
     document.getElementById("valBiasFill").style.width =
-      ov.slope_mean_deg < 3.0 ? "100%" : `${pctRemoved}%`;
+      smean < 3.0 ? "100%" : `${pctRemoved}%`;
     document.getElementById("valTopoNote").textContent = tv.topo_note || "";
 
     // Stacked Stress Bar
-    document.getElementById("vegAreaHa").textContent = `${ov.vegetated_area_ha.toFixed(1)} ha veg`;
+    document.getElementById("vegAreaHa").textContent = `${Number(ov.vegetated_area_ha ?? 0).toFixed(1)} ha veg`;
     const barEl = document.getElementById("stressStackBar");
     const legEl = document.getElementById("stressLegendList");
     barEl.innerHTML = "";
@@ -819,6 +860,15 @@
   function wireEvents() {
     document.getElementById("presetSelect").addEventListener("change", (e) => {
       applyPreset(e.target.value);
+    });
+
+    document.getElementById("sensorSelect").addEventListener("change", () => {
+      resetDateSelection();
+      showError("");
+    });
+
+    document.getElementById("btnClearDate").addEventListener("click", () => {
+      document.getElementById("inputDate").value = "";
     });
 
     ["inputLat", "inputLon", "inputShape"].forEach((id) => {

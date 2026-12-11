@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -17,7 +18,7 @@ MAX_CACHE_GB = float(os.environ.get("TERRAPULSE_MAX_CACHE_GB", "15.0"))
 
 
 class DiskCache:
-    """Simple, thread-safe file-based SSD cache for geospatial arrays and JSON payloads."""
+    """Process- and thread-safe file-based SSD cache for geospatial arrays and JSON payloads."""
 
     def __init__(self, base_dir: Path = DEFAULT_CACHE_DIR) -> None:
         self.base_dir = Path(base_dir)
@@ -45,9 +46,14 @@ class DiskCache:
 
     def set_json(self, key: str, data: Dict[str, Any]) -> Path:
         path = self.analysis_dir / f"{key}.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.replace(path)
+        unique_suffix = f".{os.getpid()}.{threading.get_ident()}.tmp"
+        tmp = self.analysis_dir / f".{key}{unique_suffix}"
+        try:
+            tmp.write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
+            tmp.replace(path)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
         self._maybe_prune()
         return path
 
@@ -62,14 +68,21 @@ class DiskCache:
     def _maybe_prune(self) -> None:
         """Evict oldest cached files if cache exceeds MAX_CACHE_GB."""
         max_bytes = MAX_CACHE_GB * (1024 ** 3)
-        files = [p for p in self.base_dir.rglob("*") if p.is_file()]
-        total = sum(p.stat().st_size for p in files)
-        if total <= max_bytes:
-            return
-        files.sort(key=lambda p: p.stat().st_mtime)
+        files = [p for p in self.base_dir.rglob("*") if p.is_file() and not p.name.endswith(".tmp")]
+        total = 0
+        sized_files = []
         for p in files:
             try:
-                sz = p.stat().st_size
+                st = p.stat()
+                total += st.st_size
+                sized_files.append((st.st_mtime, st.st_size, p))
+            except OSError:
+                continue
+        if total <= max_bytes:
+            return
+        sized_files.sort(key=lambda item: item[0])
+        for _, sz, p in sized_files:
+            try:
                 p.unlink(missing_ok=True)
                 total -= sz
                 if total <= max_bytes * 0.8:

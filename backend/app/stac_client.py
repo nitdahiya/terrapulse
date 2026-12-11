@@ -13,6 +13,26 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+import certifi
+
+# CRITICAL: Configure GDAL/libcurl CA bundle & HTTP options BEFORE importing rasterio.
+# On Debian/Ubuntu Linux Docker containers, rasterio's manylinux libcurl defaults to
+# /etc/pki/tls/certs/ca-bundle.crt (RHEL path), which fails HTTPS COG reads unless CURL_CA_BUNDLE is set.
+_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt" if os.path.exists("/etc/ssl/certs/ca-certificates.crt") else certifi.where()
+if os.path.exists(_CA_BUNDLE):
+    os.environ.setdefault("CURL_CA_BUNDLE", _CA_BUNDLE)
+    os.environ.setdefault("SSL_CERT_FILE", _CA_BUNDLE)
+
+os.environ.setdefault("AWS_NO_SIGN_REQUEST", "YES")
+os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+os.environ.setdefault("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif,.TIF,.tiff,.TIFF")
+os.environ.setdefault("GDAL_HTTP_MERGE_CONSECUTIVE_RANGES", "YES")
+os.environ.setdefault("GDAL_HTTP_MULTIPLEX", "NO")
+os.environ.setdefault("GDAL_HTTP_TIMEOUT", "25")
+os.environ.setdefault("GDAL_HTTP_MAX_RETRY", "3")
+os.environ.setdefault("GDAL_HTTP_RETRY_DELAY", "1")
+os.environ.setdefault("VSI_CACHE", "TRUE")
+
 import httpx
 import numpy as np
 from pyproj import CRS, Transformer
@@ -22,21 +42,21 @@ import rasterio
 from rasterio.enums import Resampling
 from rasterio.transform import Affine, from_bounds as transform_from_bounds
 from rasterio.vrt import WarpedVRT
+import requests
+from requests.adapters import HTTPAdapter
+import shapely
 from shapely.geometry import box, shape
 from shapely.ops import transform as shapely_transform
 
 from .cache import cache
 
-os.environ.setdefault("AWS_NO_SIGN_REQUEST", "YES")
-os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
-os.environ.setdefault("GDAL_HTTP_MERGE_CONSECUTIVE_RANGES", "YES")
-os.environ.setdefault("GDAL_HTTP_MULTIPLEX", "YES")
-os.environ.setdefault("GDAL_HTTP_TIMEOUT", "25")
-os.environ.setdefault("VSI_CACHE", "TRUE")
-
 EARTH_SEARCH_URL = "https://earth-search.aws.element84.com/v1"
 PC_STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1"
 PC_TOKEN_URL = "https://planetarycomputer.microsoft.com/api/sas/v1/token/{collection}"
+
+_CLIENT_LOCK = threading.Lock()
+_EARTH_SEARCH_CLIENT: Optional[Client] = None
+_PC_CLIENT: Optional[Client] = None
 
 _TOKEN_LOCK = threading.Lock()
 _PC_TOKEN_CACHE: Dict[str, Tuple[str, float]] = {}
@@ -62,14 +82,34 @@ LANDSAT_BANDS = {
 }
 
 
-def get_stac_client() -> Client:
+def _build_pooled_stac_client(url: str) -> Client:
+    session = requests.Session()
+    adapter = HTTPAdapter(pool_connections=24, pool_maxsize=24)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
     stac_io = StacApiIO(max_retries=2)
-    return Client.open(EARTH_SEARCH_URL, stac_io=stac_io, timeout=20)
+    stac_io.session = session
+    return Client.open(url, stac_io=stac_io, timeout=20)
+
+
+def get_stac_client() -> Client:
+    global _EARTH_SEARCH_CLIENT
+    if _EARTH_SEARCH_CLIENT is not None:
+        return _EARTH_SEARCH_CLIENT
+    with _CLIENT_LOCK:
+        if _EARTH_SEARCH_CLIENT is None:
+            _EARTH_SEARCH_CLIENT = _build_pooled_stac_client(EARTH_SEARCH_URL)
+        return _EARTH_SEARCH_CLIENT
 
 
 def get_pc_stac_client() -> Client:
-    stac_io = StacApiIO(max_retries=2)
-    return Client.open(PC_STAC_URL, stac_io=stac_io, timeout=20)
+    global _PC_CLIENT
+    if _PC_CLIENT is not None:
+        return _PC_CLIENT
+    with _CLIENT_LOCK:
+        if _PC_CLIENT is None:
+            _PC_CLIENT = _build_pooled_stac_client(PC_STAC_URL)
+        return _PC_CLIENT
 
 
 def _get_pc_sas_token(collection: str) -> str:
@@ -93,6 +133,7 @@ def _sign_pc_url(href: str, token: str) -> str:
 
 def utm_crs_for_lonlat(lon: float, lat: float) -> CRS:
     zone = int(math.floor((lon + 180.0) / 6.0) + 1)
+    zone = max(1, min(60, zone))
     epsg = (32600 if lat >= 0 else 32700) + zone
     return CRS.from_epsg(epsg)
 
@@ -103,14 +144,26 @@ def prepare_aoi_grid(
     sensor: str = "sentinel-2-l2a",
 ) -> Dict[str, Any]:
     """
-    Validate user AOI geometry, project to local metric UTM CRS, enforce area limit,
-    and construct a North-up pixel-aligned target grid (30m for Landsat 8/9; 10m–20m for Sentinel-2).
+    Validate user AOI geometry, strip optional 3D Z coords, project to local metric UTM CRS,
+    enforce area limits, and construct a North-up pixel-aligned target grid.
     """
-    geom_wgs84 = shape(aoi_geojson)
+    try:
+        geom_wgs84 = shape(aoi_geojson)
+        geom_wgs84 = shapely.force_2d(geom_wgs84)
+    except Exception as exc:
+        raise ValueError(f"Invalid GeoJSON AOI geometry: {exc}") from exc
+
+    if geom_wgs84.is_empty:
+        raise ValueError("AOI geometry is empty.")
     if not geom_wgs84.is_valid:
         geom_wgs84 = geom_wgs84.buffer(0)
+    if geom_wgs84.geom_type not in ("Polygon", "MultiPolygon"):
+        raise ValueError(f"AOI must be a Polygon or MultiPolygon (got {geom_wgs84.geom_type}).")
 
     centroid = geom_wgs84.centroid
+    if not (-90.0 <= centroid.y <= 90.0 and -180.0 <= centroid.x <= 180.0):
+        raise ValueError("AOI coordinates are outside valid WGS84 longitude/latitude bounds.")
+
     target_crs = utm_crs_for_lonlat(centroid.x, centroid.y)
 
     to_utm = Transformer.from_crs("EPSG:4326", target_crs, always_xy=True).transform
@@ -118,7 +171,7 @@ def prepare_aoi_grid(
     geom_utm = shapely_transform(to_utm, geom_wgs84)
 
     area_km2 = geom_utm.area / 1e6
-    if area_km2 <= 0.01:
+    if not math.isfinite(area_km2) or area_km2 <= 0.01:
         raise ValueError("Selected area is too small (< 0.01 km²). Please select a larger area.")
     if area_km2 > max_area_km2:
         raise ValueError(
@@ -159,6 +212,22 @@ def prepare_aoi_grid(
     }
 
 
+def _gdal_env() -> rasterio.Env:
+    env_opts: Dict[str, Any] = {
+        "AWS_NO_SIGN_REQUEST": "YES",
+        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+        "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.TIF,.tiff,.TIFF",
+        "GDAL_HTTP_MERGE_CONSECUTIVE_RANGES": "YES",
+        "GDAL_HTTP_MULTIPLEX": "NO",
+        "GDAL_HTTP_TIMEOUT": "25",
+        "GDAL_HTTP_MAX_RETRY": "3",
+        "GDAL_HTTP_RETRY_DELAY": "1",
+    }
+    if os.path.exists(_CA_BUNDLE):
+        env_opts["CURL_CA_BUNDLE"] = _CA_BUNDLE
+    return rasterio.Env(**env_opts)
+
+
 def _read_warped_asset(
     href: str,
     crs: CRS,
@@ -178,9 +247,10 @@ def _read_warped_asset(
     }
     if dst_nodata is not None:
         vrt_kwargs["nodata"] = dst_nodata
-    with rasterio.open(href) as src:
-        with WarpedVRT(src, **vrt_kwargs) as vrt:
-            arr = vrt.read(1, out_dtype=dtype)
+    with _gdal_env():
+        with rasterio.open(href) as src:
+            with WarpedVRT(src, **vrt_kwargs) as vrt:
+                arr = vrt.read(1, out_dtype=dtype)
     return arr
 
 
@@ -191,7 +261,7 @@ def _resolve_s2_item_offset(
 ) -> float:
     """
     Determine whether an Earth Search Sentinel-2 L2A item actually needs the -0.1 (-1000 DN)
-    BOA offset subtracted. Guards against known Earth Search STAC metadata bugs (e.g. S2C_*_1_L2A)
+    BOA offset subtracted. Guards against Earth Search STAC metadata bugs (e.g. S2C_*_1_L2A)
     where `earthsearch:boa_offset_applied` is marked False even though the COGs already had +1000 removed.
     """
     if item_props.get("earthsearch:boa_offset_applied") is True:
@@ -208,7 +278,6 @@ def _resolve_s2_item_offset(
     for arr in sample_arrays:
         pos = arr[arr > 0]
         if pos.size >= 20 and float(np.percentile(pos, 2)) < expected_dn_shift * 0.95:
-            # Pixels well below +1000 DN prove the offset was already removed in the COG itself
             return 0.0
     return offset
 
@@ -259,16 +328,28 @@ def _group_items_by_date(items: List[Any]) -> List[Tuple[str, List[Any]]]:
     return grouped
 
 
+def _coarse_grid_dims(grid: Dict[str, Any], max_px: int = 48) -> Tuple[int, int, Affine]:
+    scale_div = max(2, int(math.ceil(max(grid["width"], grid["height"]) / float(max_px))))
+    cw = max(4, grid["width"] // scale_div)
+    ch = max(4, grid["height"] // scale_div)
+    minx, miny, maxx, maxy = grid["bbox_utm"]
+    return cw, ch, transform_from_bounds(minx, miny, maxx, maxy, cw, ch)
+
+
 def _check_aoi_clear_fraction_s2(
-    day_items: List[Any], grid: Dict[str, Any]
+    day_items: List[Any], grid: Dict[str, Any], coarse: bool = False
 ) -> Tuple[float, np.ndarray]:
-    h, w = grid["height"], grid["width"]
+    if coarse:
+        w, h, tfm = _coarse_grid_dims(grid, max_px=48)
+    else:
+        w, h, tfm = grid["width"], grid["height"], grid["transform"]
+
     scl_comp = np.zeros((h, w), dtype=np.uint8)
     for it in day_items:
         if "scl" not in it.assets:
             continue
         arr = _read_warped_asset(
-            it.assets["scl"].href, grid["crs"], grid["transform"], w, h, Resampling.nearest, dtype="uint8"
+            it.assets["scl"].href, grid["crs"], tfm, w, h, Resampling.nearest, dtype="uint8"
         )
         fill = (scl_comp == 0) & (arr > 0)
         scl_comp[fill] = arr[fill]
@@ -281,9 +362,13 @@ def _check_aoi_clear_fraction_s2(
 
 
 def _check_aoi_clear_fraction_landsat(
-    day_items: List[Any], grid: Dict[str, Any], token: str
+    day_items: List[Any], grid: Dict[str, Any], token: str, coarse: bool = False
 ) -> Tuple[float, np.ndarray]:
-    h, w = grid["height"], grid["width"]
+    if coarse:
+        w, h, tfm = _coarse_grid_dims(grid, max_px=48)
+    else:
+        w, h, tfm = grid["width"], grid["height"], grid["transform"]
+
     qa_comp = np.zeros((h, w), dtype=np.uint16)
     for it in day_items:
         if "qa_pixel" not in it.assets:
@@ -291,13 +376,12 @@ def _check_aoi_clear_fraction_landsat(
         arr = _read_warped_asset(
             _sign_pc_url(it.assets["qa_pixel"].href, token),
             grid["crs"],
-            grid["transform"],
+            tfm,
             w,
             h,
             Resampling.nearest,
             dtype="uint16",
         )
-        # Fill bit (bit 0) == 0 means valid data
         valid_px = (arr > 0) & ((arr & 1) == 0)
         fill = ((qa_comp == 0) | ((qa_comp & 1) != 0)) & valid_px
         qa_comp[fill] = arr[fill]
@@ -306,7 +390,6 @@ def _check_aoi_clear_fraction_landsat(
     if not np.any(valid_data):
         return 0.0, qa_comp
 
-    # Clear = no fill(1), dilated cloud(2), cirrus(4), cloud(8), snow(32)
     bad_bits = 1 | 2 | 4 | 8 | 32
     clear = valid_data & ((qa_comp & bad_bits) == 0)
     return float(np.count_nonzero(clear)) / float(qa_comp.size), qa_comp
@@ -320,7 +403,10 @@ def fetch_best_sentinel2_scene(
 ) -> Dict[str, Any]:
     cat = get_stac_client()
     if target_date:
-        end_dt = datetime.strptime(target_date[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(days=1)
+        # Exact target date ceiling (no +1 day off-by-one shift)
+        end_dt = datetime.strptime(target_date[:10], "%Y-%m-%d").replace(
+            hour=23, minute=59, second=59, tzinfo=timezone.utc
+        )
     else:
         end_dt = datetime.now(timezone.utc)
 
@@ -356,22 +442,30 @@ def fetch_best_sentinel2_scene(
         raise ValueError("No Sentinel-2 L2A imagery found for this location and date window.")
 
     grouped = _group_items_by_date(items)
+    candidates = grouped[:5]
 
-    best_choice: Optional[Tuple[str, List[Any], float, np.ndarray]] = None
-    for date_str, day_items in grouped[:6]:
-        clear_frac, scl_arr = _check_aoi_clear_fraction_s2(day_items, grid)
-        if clear_frac >= 0.65:
-            best_choice = (date_str, day_items, clear_frac, scl_arr)
+    # Parallel 48x48 COG overview scan across top candidate dates (~0.5s total)
+    with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+        coarse_scores = list(
+            pool.map(lambda d_it: _check_aoi_clear_fraction_s2(d_it[1], grid, coarse=True)[0], candidates)
+        )
+
+    chosen_idx = 0
+    best_cf = -1.0
+    for idx_c, cf in enumerate(coarse_scores):
+        if cf >= 0.65:
+            chosen_idx = idx_c
+            best_cf = cf
             break
-        if best_choice is None or clear_frac > best_choice[2]:
-            best_choice = (date_str, day_items, clear_frac, scl_arr)
+        if cf > best_cf:
+            best_cf = cf
+            chosen_idx = idx_c
 
-    assert best_choice is not None
-    chosen_date, chosen_items, clear_frac, scl_arr = best_choice
+    chosen_date, chosen_items = candidates[chosen_idx]
     primary_item = chosen_items[0]
 
     h, w = grid["height"], grid["width"]
-    spectral_keys = [k for k in S2_BANDS.keys() if k != "scl"]
+    all_keys = list(S2_BANDS.keys())  # Load full-res SCL concurrently alongside spectral bands!
 
     def _load_raw_job(job: Tuple[int, str]):
         idx_i, bkey = job
@@ -379,18 +473,29 @@ def fetch_best_sentinel2_scene(
         asset_name, resamp = S2_BANDS[bkey]
         if asset_name not in it.assets:
             return (idx_i, bkey), None
+        out_dt = "uint8" if bkey == "scl" else "uint16"
         raw = _read_warped_asset(
-            it.assets[asset_name].href, grid["crs"], grid["transform"], w, h, resamp, dtype="uint16"
+            it.assets[asset_name].href, grid["crs"], grid["transform"], w, h, resamp, dtype=out_dt
         )
         return (idx_i, bkey), raw
 
     raw_by_item_band: Dict[Tuple[int, str], np.ndarray] = {}
-    jobs = [(idx_i, bkey) for idx_i in range(len(chosen_items)) for bkey in spectral_keys]
+    jobs = [(idx_i, bkey) for idx_i in range(len(chosen_items)) for bkey in all_keys]
     with ThreadPoolExecutor(max_workers=10) as pool:
         for key, arr in pool.map(_load_raw_job, jobs):
             if arr is not None:
                 raw_by_item_band[key] = arr
 
+    scl_arr = np.zeros((h, w), dtype=np.uint8)
+    for idx_i in range(len(chosen_items)):
+        s_part = raw_by_item_band.get((idx_i, "scl"))
+        if s_part is not None:
+            fill = (scl_arr == 0) & (s_part > 0)
+            scl_arr[fill] = s_part[fill]
+
+    clear_frac = float(np.count_nonzero(np.isin(scl_arr, [2, 4, 5, 6, 7]))) / float(max(scl_arr.size, 1))
+
+    spectral_keys = [k for k in all_keys if k != "scl"]
     item_offsets: Dict[int, float] = {}
     for idx_i, it in enumerate(chosen_items):
         sample_arrs = [
@@ -452,7 +557,9 @@ def fetch_best_landsat_scene(
     token = _get_pc_sas_token("landsat-c2-l2")
 
     if target_date:
-        end_dt = datetime.strptime(target_date[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(days=1)
+        end_dt = datetime.strptime(target_date[:10], "%Y-%m-%d").replace(
+            hour=23, minute=59, second=59, tzinfo=timezone.utc
+        )
     else:
         end_dt = datetime.now(timezone.utc)
 
@@ -494,25 +601,44 @@ def fetch_best_landsat_scene(
         raise ValueError("No Landsat 8/9 Collection 2 L2 imagery found for this location and date window.")
 
     grouped = _group_items_by_date(items)
+    candidates = grouped[:4]
 
-    best_choice: Optional[Tuple[str, List[Any], float, np.ndarray]] = None
-    for date_str, day_items in grouped[:5]:
-        clear_frac, qa_arr = _check_aoi_clear_fraction_landsat(day_items, grid, token)
-        if clear_frac >= 0.65:
-            best_choice = (date_str, day_items, clear_frac, qa_arr)
+    with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+        coarse_scores = list(
+            pool.map(lambda d_it: _check_aoi_clear_fraction_landsat(d_it[1], grid, token, coarse=True)[0], candidates)
+        )
+
+    chosen_idx = 0
+    best_cf = -1.0
+    for idx_c, cf in enumerate(coarse_scores):
+        if cf >= 0.65:
+            chosen_idx = idx_c
+            best_cf = cf
             break
-        if best_choice is None or clear_frac > best_choice[2]:
-            best_choice = (date_str, day_items, clear_frac, qa_arr)
+        if cf > best_cf:
+            best_cf = cf
+            chosen_idx = idx_c
 
-    assert best_choice is not None
-    chosen_date, chosen_items, clear_frac, qa_arr = best_choice
+    chosen_date, chosen_items = candidates[chosen_idx]
     primary_item = chosen_items[0]
 
     h, w = grid["height"], grid["width"]
-    spectral_keys = ["blue", "green", "red", "nir08", "swir16"]
+    all_l_keys = ["blue", "green", "red", "nir08", "swir16", "qa_pixel"]
 
-    def _load_l_band(bkey: str) -> Tuple[str, np.ndarray]:
+    def _load_l_job(bkey: str) -> Tuple[str, np.ndarray]:
         asset_name, resamp = LANDSAT_BANDS[bkey]
+        if bkey == "qa_pixel":
+            qa_m = np.zeros((h, w), dtype=np.uint16)
+            for it in chosen_items:
+                if asset_name not in it.assets:
+                    continue
+                href = _sign_pc_url(it.assets[asset_name].href, token)
+                arr = _read_warped_asset(href, grid["crs"], grid["transform"], w, h, resamp, dtype="uint16")
+                valid_px = (arr > 0) & ((arr & 1) == 0)
+                fill = ((qa_m == 0) | ((qa_m & 1) != 0)) & valid_px
+                qa_m[fill] = arr[fill]
+            return bkey, qa_m
+
         mosaic = np.full((h, w), np.nan, dtype=np.float32)
         for it in chosen_items:
             if asset_name not in it.assets:
@@ -525,12 +651,17 @@ def fetch_best_landsat_scene(
         return bkey, mosaic
 
     bands: Dict[str, np.ndarray] = {}
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        for bkey, arr in pool.map(_load_l_band, spectral_keys):
-            bands[bkey] = arr
+    qa_arr = np.zeros((h, w), dtype=np.uint16)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for bkey, arr in pool.map(_load_l_job, all_l_keys):
+            if bkey == "qa_pixel":
+                qa_arr = arr
+            else:
+                bands[bkey] = arr
 
-    # Alias OLI Band 5 (`nir08`) to `nir` so downstream indices share a uniform band map
     bands["nir"] = bands["nir08"]
+    valid_qa = (qa_arr > 0) & ((qa_arr & 1) == 0)
+    clear_frac = float(np.count_nonzero(valid_qa & ((qa_arr & (1 | 2 | 4 | 8 | 32)) == 0))) / float(max(qa_arr.size, 1))
 
     return {
         "sensor": "landsat-c2-l2",
@@ -622,7 +753,7 @@ def fetch_historical_context(
 ) -> Dict[str, Any]:
     """
     Fast multi-threaded 3-year same-season baseline & 6-month trajectory fetcher.
-    Uses coarse COG overviews (~80–90m) and band-level parallel HTTP range reads.
+    Parallelizes STAC metadata queries and reads 48x48 top-level COG pyramid overviews.
     """
     is_landsat = sensor == "landsat-c2-l2"
     cat = get_pc_stac_client() if is_landsat else get_stac_client()
@@ -631,47 +762,48 @@ def fetch_historical_context(
     extra_q = {"platform": {"in": ["landsat-8", "landsat-9"]}} if is_landsat else {}
 
     anchor_dt = datetime.strptime(anchor_date_str[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    cw, ch, coarse_transform = _coarse_grid_dims(grid, max_px=48)
 
-    scale_div = max(2, int(math.ceil(max(grid["width"], grid["height"]) / 96.0)))
-    cw = max(4, grid["width"] // scale_div)
-    ch = max(4, grid["height"] // scale_div)
-    minx, miny, maxx, maxy = grid["bbox_utm"]
-    coarse_transform = transform_from_bounds(minx, miny, maxx, maxy, cw, ch)
-
-    seasonal_candidates = []
-    for yr_offset in range(1, years_back + 1):
+    def _search_year(yr_offset: int):
         try:
             ref_center = anchor_dt.replace(year=anchor_dt.year - yr_offset)
         except ValueError:
             ref_center = anchor_dt - timedelta(days=365 * yr_offset)
         s_start = (ref_center - timedelta(days=28)).strftime("%Y-%m-%dT00:00:00Z")
         s_end = (ref_center + timedelta(days=28)).strftime("%Y-%m-%dT23:59:59Z")
-        q = {"eo:cloud_cover": {"lt": 30.0}, **extra_q}
         res = list(
             cat.search(
                 collections=[col_name],
                 bbox=grid["bbox_wgs84"],
                 datetime=f"{s_start}/{s_end}",
-                query=q,
+                query={"eo:cloud_cover": {"lt": 30.0}, **extra_q},
                 sortby=[{"field": "properties.eo:cloud_cover", "direction": "asc"}],
                 max_items=2,
             ).items()
         )
-        if res:
-            seasonal_candidates.append(res[0])
+        return res[0] if res else None
 
-    traj_start = (anchor_dt - timedelta(days=185)).strftime("%Y-%m-%dT00:00:00Z")
-    traj_end = (anchor_dt - timedelta(days=10)).strftime("%Y-%m-%dT23:59:59Z")
-    traj_items_raw = list(
-        cat.search(
-            collections=[col_name],
-            bbox=grid["bbox_wgs84"],
-            datetime=f"{traj_start}/{traj_end}",
-            query={"eo:cloud_cover": {"lt": 35.0}, **extra_q},
-            sortby=[{"field": "properties.datetime", "direction": "asc"}],
-            max_items=18,
-        ).items()
-    )
+    def _search_traj():
+        traj_start = (anchor_dt - timedelta(days=185)).strftime("%Y-%m-%dT00:00:00Z")
+        traj_end = (anchor_dt - timedelta(days=10)).strftime("%Y-%m-%dT23:59:59Z")
+        return list(
+            cat.search(
+                collections=[col_name],
+                bbox=grid["bbox_wgs84"],
+                datetime=f"{traj_start}/{traj_end}",
+                query={"eo:cloud_cover": {"lt": 35.0}, **extra_q},
+                sortby=[{"field": "properties.datetime", "direction": "asc"}],
+                max_items=18,
+            ).items()
+        )
+
+    # Run all 4 STAC catalog searches concurrently instead of serially!
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_yrs = [pool.submit(_search_year, yr) for yr in range(1, years_back + 1)]
+        f_trj = pool.submit(_search_traj)
+        seasonal_candidates = [f.result() for f in f_yrs if f.result() is not None]
+        traj_items_raw = f_trj.result()
+
     traj_candidates = []
     last_kept_dt: Optional[datetime] = None
     for it in traj_items_raw:
@@ -721,7 +853,7 @@ def fetch_historical_context(
             return (tag, idx_i, bname), None
 
     if read_jobs:
-        with ThreadPoolExecutor(max_workers=14) as pool:
+        with ThreadPoolExecutor(max_workers=16) as pool:
             for key, arr in pool.map(_run_job, read_jobs):
                 if arr is not None:
                     raw_arrays[key] = arr
@@ -766,7 +898,7 @@ def fetch_historical_context(
         ndmi = (nir - swir16) / np.maximum(nir + swir16, 1e-6)
 
         mask = valid & np.isfinite(ndvi) & np.isfinite(evi) & np.isfinite(ndmi)
-        if np.count_nonzero(mask) < 12:
+        if np.count_nonzero(mask) < 8:
             continue
 
         ndvi_m = np.where(mask, ndvi, np.nan)
@@ -848,4 +980,36 @@ def fetch_historical_context(
         "seasonal_evi_mean": round(float(np.mean([s["evi_mean"] for s in seasonal_summary])), 4) if seasonal_summary else None,
         "seasonal_ndmi_mean": round(float(np.mean([s["ndmi_mean"] for s in seasonal_summary])), 4) if seasonal_summary else None,
         "time_series": time_series,
+    }
+
+
+def run_gdal_stac_selfcheck() -> Dict[str, Any]:
+    """
+    Lightweight 1-second production self-check verifying both STAC API reachability
+    and GDAL/libcurl SSL CA bundle reading of remote HTTPS Cloud-Optimized GeoTIFF headers.
+    """
+    cat = get_stac_client()
+    items = list(
+        cat.search(
+            collections=["cop-dem-glo-30"],
+            bbox=[79.20, 30.47, 79.22, 30.49],
+            max_items=1,
+        ).items()
+    )
+    if not items:
+        raise RuntimeError("STAC self-check returned 0 DEM items.")
+    href = items[0].assets["data"].href.replace(
+        "s3://copernicus-dem-30m/", "https://copernicus-dem-30m.s3.amazonaws.com/"
+    )
+    with _gdal_env():
+        with rasterio.open(href) as src:
+            crs_str = str(src.crs)
+            shape_hw = [src.height, src.width]
+    return {
+        "status": "ok",
+        "stac_catalog": EARTH_SEARCH_URL,
+        "gdal_https_cog_ssl": "ok",
+        "ca_bundle": _CA_BUNDLE,
+        "sample_dem_crs": crs_str,
+        "sample_dem_shape": shape_hw,
     }
