@@ -1,9 +1,12 @@
 # TerraPulse — Terrain-Aware Satellite Vegetation Stress Observatory
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
+[![Live Observatory](https://img.shields.io/badge/Live_Observatory-geokatha.cv-10b981.svg)](https://geokatha.cv/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-059669.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](backend/requirements.txt)
 [![Sensors](https://img.shields.io/badge/Sensors-Sentinel--2%20L2A%20%7C%20Landsat%208%2F9%20C2%20L2-0284c7.svg)](#key-features)
-[![DEM](https://img.shields.io/badge/DEM-Copernicus%20GLO--30%20(30m)-10b981.svg)](#key-features)
+[![DEM](https://img.shields.io/badge/DEM-Copernicus%20GLO--30%20(30m)-0d9488.svg)](#key-features)
+
+> **Live Web GIS Observatory:** **[https://geokatha.cv/](https://geokatha.cv/)** — Launch the interactive dashboard directly in your browser to analyze curated Northern Himalayan vs. Indo-Gangetic benchmark sites or draw any custom polygon worldwide.
 
 **TerraPulse** is an open-source, near-real-time Web GIS platform that monitors canopy vigor, water stress, and seasonal anomalies anywhere on Earth using **ESA Sentinel-2 Level-2A (10–20m)**, **USGS Landsat 8/9 Collection 2 Level-2 (30m)**, and **Copernicus GLO-30 (30m) Digital Elevation Models**—with **zero API keys, zero cloud vendor lock-in, and canopy-stratified topographic illumination normalization**.
 
@@ -107,7 +110,9 @@ Open **http://127.0.0.1:8000** in your browser.
 
 ## One-Command Live Deployment on Ubuntu VPS (4 vCPU / 12 GB RAM / 100+ GB SSD)
 
-SSH into your Ubuntu 22.04 / 24.04 VPS and run:
+* **Official Live Deployment:** **[https://geokatha.cv/](https://geokatha.cv/)** (`GET https://geokatha.cv/health`)
+
+To self-host your own instance, SSH into an Ubuntu 22.04 / 24.04 VPS and run:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nitdahiya/terrapulse/main/deploy/setup_vps.sh | bash
