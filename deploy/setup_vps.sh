@@ -104,7 +104,8 @@ fi
 
 echo "==> [5/5] Verifying container health & GDAL HTTPS satellite COG access..."
 for i in $(seq 1 35); do
-  if curl -fsS "http://127.0.0.1:${CHOSEN_PORT}/api/health" >/dev/null 2>&1; then
+  if curl -fsS "http://127.0.0.1:${CHOSEN_PORT}/health" >/dev/null 2>&1 && \
+     curl -fsS "http://127.0.0.1:${CHOSEN_PORT}/api/health" >/dev/null 2>&1; then
     SELFCHK="$(curl -fsS --max-time 20 "http://127.0.0.1:${CHOSEN_PORT}/api/selfcheck" 2>&1 || true)"
     PUBLIC_IP="$(curl -4 -fsS --max-time 4 https://ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')"
     DOCKER_GW="$(ip -4 addr show docker0 2>/dev/null | awk '/inet / {split($2,a,"/"); print a[1]}' | head -n 1 || true)"
@@ -120,7 +121,7 @@ for i in $(seq 1 35); do
     echo "========================================================================"
     echo " TerraPulse is HEALTHY and LIVE!"
     echo " Direct Dashboard URL : ${LIVE_URL}"
-    echo " Health Check URL     : ${LIVE_URL}/api/health"
+    echo " Health Check URLs    : ${LIVE_URL}/health  (& /api/health)"
     echo " GDAL/STAC Self-Check : ${SELFCHK}"
     echo "------------------------------------------------------------------------"
     if [ "${PORT_80_BUSY}" = "1" ]; then

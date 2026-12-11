@@ -7,7 +7,7 @@ import asyncio
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
@@ -63,13 +63,39 @@ class AnalyzeRequest(BaseModel):
     use_cache: bool = Field(default=True)
 
 
-@app.get("/api/health")
+FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">'
+    '<rect width="64" height="64" rx="14" fill="#0b1324"/>'
+    '<circle cx="46" cy="17" r="6" fill="#38bdf8"/>'
+    '<path d="M10 50L24 25L34 40L44 24L54 50H10Z" fill="#10b981" fill-opacity="0.22" '
+    'stroke="#10b981" stroke-width="4" stroke-linejoin="round"/></svg>'
+)
+
+
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["Health"])
+@app.api_route("/healthz", methods=["GET", "HEAD"], tags=["Health"])
+@app.api_route("/api/health", methods=["GET", "HEAD"], tags=["Health"])
+@app.api_route("/api/healthz", methods=["GET", "HEAD"], tags=["Health"])
 async def health_check() -> Dict[str, Any]:
+    """Universal health endpoint supporting /health, /healthz, and /api/health (GET & HEAD)."""
     return {
         "status": "ok",
         "service": "TerraPulse",
         "version": __version__,
     }
+
+
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+async def favicon_ico() -> Response:
+    ico_path = FRONTEND_DIR / "favicon.ico"
+    headers = {"Cache-Control": "public, max-age=86400"}
+    if ico_path.exists():
+        return FileResponse(path=ico_path, media_type="image/x-icon", headers=headers)
+    svg_path = FRONTEND_DIR / "favicon.svg"
+    if svg_path.exists():
+        return FileResponse(path=svg_path, media_type="image/svg+xml", headers=headers)
+    return Response(content=FAVICON_SVG, media_type="image/svg+xml", headers=headers)
 
 
 @app.get("/api/selfcheck")
@@ -150,6 +176,5 @@ async def download_csv(analysis_id: str) -> FileResponse:
     )
 
 
-FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
 if FRONTEND_DIR.exists():
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")

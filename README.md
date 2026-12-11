@@ -121,6 +121,7 @@ Or manually with Docker Compose:
 git clone https://github.com/nitdahiya/terrapulse.git
 cd terrapulse/deploy
 TERRAPULSE_PORT=8080 sudo docker compose up -d --build --remove-orphans
+curl http://127.0.0.1:8080/health
 curl http://127.0.0.1:8080/api/selfcheck
 ```
 

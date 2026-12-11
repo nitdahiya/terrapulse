@@ -57,6 +57,6 @@ RUN python -c "import os, rasterio, scipy, numpy, shapely, pyproj, PIL, pystac_c
 EXPOSE 8000
 
 HEALTHCHECK --interval=20s --timeout=10s --start-period=40s --retries=4 \
-    CMD curl -fsS http://127.0.0.1:8000/api/health || exit 1
+    CMD curl -fsS http://127.0.0.1:8000/health || exit 1
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers", "--forwarded-allow-ips", "*", "--timeout-keep-alive", "75"]
